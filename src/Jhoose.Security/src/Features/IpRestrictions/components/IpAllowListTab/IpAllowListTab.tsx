@@ -14,6 +14,7 @@ import {
     getErrorMessage,
     useAddIpRestrictionsMutation,
     useDeleteIpRestrictionMutation,
+    useIpRestrictionClientQuery,
     useIpRestrictionsQuery,
 } from '../../lib/ipRestrictionQueries';
 import { IpAddressListInput } from '../IpAddressListInput/IpAddressListInput';
@@ -48,20 +49,24 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
     const updateSettingsMutation = useUpdateSettingsMutation();
 
     const entriesQuery = useIpRestrictionsQuery();
+    const clientQuery = useIpRestrictionClientQuery(activeWebsiteId);
     const addMutation = useAddIpRestrictionsMutation();
     const deleteMutation = useDeleteIpRestrictionMutation();
 
     useEffect(() => {
-        [settingsQuery.error, updateSettingsMutation.error, entriesQuery.error, addMutation.error, deleteMutation.error]
+        [settingsQuery.error, updateSettingsMutation.error, entriesQuery.error, clientQuery.error, addMutation.error, deleteMutation.error]
             .filter(Boolean)
             .forEach((error) => messageApi.error(getErrorMessage(error)));
-    }, [messageApi, settingsQuery.error, updateSettingsMutation.error, entriesQuery.error, addMutation.error, deleteMutation.error]);
+    }, [messageApi, settingsQuery.error, updateSettingsMutation.error, entriesQuery.error, clientQuery.error, addMutation.error, deleteMutation.error]);
 
     const entries = entriesQuery.data ?? [];
     const isDefaultWebsite = activeWebsiteId === GLOBAL_DEFAULT_SITE_ID;
     const isLoading = settingsQuery.isLoading || settingsQuery.isFetching || entriesQuery.isLoading || entriesQuery.isFetching;
 
     const mode = getModeForSite(settingsQuery.data, activeWebsiteId);
+
+    const clientIp = clientQuery.data?.ipAddress ?? null;
+    const protectedEntryIds = useMemo(() => new Set(clientQuery.data?.protectedEntryIds ?? []), [clientQuery.data]);
 
     const effectiveEntries = useMemo(() => {
         return entries.filter((entry) => {
@@ -70,7 +75,7 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
         });
     }, [entries, activeWebsiteId]);
 
-    const handleModeChange = (value: 'on' | 'off') => {
+    const handleModeChange = async (value: 'on' | 'off') => {
         const baseSettings: SecuritySettings = settingsQuery.data ?? {
             mode: 'on',
             permissionMode: 'on',
@@ -85,13 +90,36 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
             ipRestrictionModesBySite: {},
         };
 
+        // Which entries protect the editor depends on the mode, so refresh them once it is saved.
+        const refreshClient = { onSuccess: () => clientQuery.refetch() };
+
+        // Turning restriction on: add the editor's own address first if nothing covers it yet, so saving
+        // the mode can't lock them out.
+        if (value === 'on' && mode === 'off') {
+            const { data: client } = await clientQuery.refetch();
+            if (client?.ipAddress && !client.isCovered) {
+                try {
+                    const result = await addMutation.mutateAsync({ site: activeWebsiteId, values: [client.ipAddress] });
+                    if (result.created.length > 0) {
+                        messageApi.info(`Added your current IP address (${client.ipAddress}) to the allow-list.`);
+                    } else {
+                        messageApi.error(`Your current IP address (${client.ipAddress}) could not be added. IP restriction was not turned on.`);
+                        return;
+                    }
+                } catch {
+                    // The mutation's error is reported by the effect above.
+                    return;
+                }
+            }
+        }
+
         if (isDefaultWebsite) {
-            updateSettingsMutation.mutate({ ...baseSettings, ipRestrictionMode: value });
+            updateSettingsMutation.mutate({ ...baseSettings, ipRestrictionMode: value }, refreshClient);
             return;
         }
 
         const ipRestrictionModesBySite = { ...(baseSettings.ipRestrictionModesBySite ?? {}), [activeWebsiteId]: value };
-        updateSettingsMutation.mutate({ ...baseSettings, ipRestrictionModesBySite });
+        updateSettingsMutation.mutate({ ...baseSettings, ipRestrictionModesBySite }, refreshClient);
     };
 
     const handleAdd = (values: string[]) => {
@@ -108,6 +136,13 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
                 },
             }
         );
+    };
+
+    const warnLockout = (value: string) => {
+        messageApi.warning({
+            content: `${value} is the last entry covering your current IP address${clientIp ? ` (${clientIp})` : ''}. Removing it would block your access while IP restriction is on. Turn the mode off, or add another entry that covers your address, before removing it.`,
+            duration: 8,
+        });
     };
 
     const handleDelete = (id: string) => {
@@ -152,6 +187,12 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
 
             <Divider orientation="left">Allow-list{isDefaultWebsite ? '' : ` for ${selectedWebsiteLabel}`}</Divider>
 
+            {clientIp && (
+                <Text type="secondary" className="ip-restrictions__client-ip">
+                    Your current IP address: <Text code>{clientIp}</Text>
+                </Text>
+            )}
+
             <Table>
                 <Header>
                     <Cell>Address / CIDR range</Cell>
@@ -161,23 +202,40 @@ export function IpAllowListTab({ activeWebsiteId, selectedWebsiteLabel }: Props)
 
                 {effectiveEntries.map((entry) => {
                     const isGlobal = normalizeSite(entry.site) === GLOBAL_DEFAULT_SITE_ID;
+                    const isProtected = protectedEntryIds.has(entry.id);
                     return (
                         <Row key={entry.id}>
-                            <Cell>{entry.value}</Cell>
+                            <Cell>
+                                <span className="ip-restrictions__value">
+                                    {entry.value}
+                                    {isProtected && (
+                                        <Tag color="green" className="ip-restrictions__your-ip">
+                                            Your IP
+                                        </Tag>
+                                    )}
+                                </span>
+                            </Cell>
                             <Cell width="140px">
                                 <Tag color={isGlobal ? 'blue' : 'gold'}>{isGlobal ? 'Global default' : 'This site'}</Tag>
                             </Cell>
                             <Cell width="80px" align="right">
-                                <Popconfirm
-                                    title="Remove this address?"
-                                    onConfirm={() => handleDelete(entry.id)}
-                                    okText="Remove"
-                                    cancelText="Cancel"
-                                >
-                                    <Button type="link" danger>
+                                {(!isGlobal || isDefaultWebsite) && isProtected && (
+                                    <Button type="link" danger onClick={() => warnLockout(entry.value)}>
                                         Remove
                                     </Button>
-                                </Popconfirm>
+                                )}
+                                {(!isGlobal || isDefaultWebsite) && !isProtected && (
+                                    <Popconfirm
+                                        title="Remove this address?"
+                                        onConfirm={() => handleDelete(entry.id)}
+                                        okText="Remove"
+                                        cancelText="Cancel"
+                                    >
+                                        <Button type="link" danger disabled={clientQuery.isLoading}>
+                                            Remove
+                                        </Button>
+                                    </Popconfirm>
+                                )}
                             </Cell>
                         </Row>
                     );

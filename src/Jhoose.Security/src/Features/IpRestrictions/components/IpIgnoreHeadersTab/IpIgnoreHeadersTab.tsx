@@ -101,16 +101,18 @@ export function IpIgnoreHeadersTab({ activeWebsiteId, selectedWebsiteLabel }: Pr
                                 <Tag color={isGlobal ? 'blue' : 'gold'}>{isGlobal ? 'Global default' : 'This site'}</Tag>
                             </Cell>
                             <Cell width="80px" align="right">
-                                <Popconfirm
-                                    title="Remove this header?"
-                                    onConfirm={() => handleDelete(entry.id)}
-                                    okText="Remove"
-                                    cancelText="Cancel"
-                                >
-                                    <Button type="link" danger>
-                                        Remove
-                                    </Button>
-                                </Popconfirm>
+                                {(!isGlobal || isDefaultWebsite) && (
+                                    <Popconfirm
+                                        title="Remove this header?"
+                                        onConfirm={() => handleDelete(entry.id)}
+                                        okText="Remove"
+                                        cancelText="Cancel"
+                                    >
+                                        <Button type="link" danger>
+                                            Remove
+                                        </Button>
+                                    </Popconfirm>
+                                )}
                             </Cell>
                         </Row>
                     );
