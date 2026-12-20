@@ -144,5 +144,109 @@ namespace Jhoose.Security.Tests.Features.IpRestrictions
             Assert.That(service.IsAllowed("site1", IPAddress.Parse("198.51.100.1")), Is.True);
             Assert.That(service.IsAllowed("site2", IPAddress.Parse("198.51.100.1")), Is.False);
         }
+    
+        private static readonly IPAddress Client = IPAddress.Parse("203.0.113.7");
+
+        private IpRestrictionEntry[] SetEntries(params IpRestrictionEntry[] entries)
+        {
+            entryRepository.Load().Returns(new List<IpRestrictionEntry>(entries));
+            return entries;
+        }
+
+        private static IpRestrictionEntry Entry(string value, string site = "*") => new(Guid.NewGuid(), value, site);
+
+        [Test]
+        public void GetProtectedEntryIds_OnlyEntryCoveringClient_IsProtected()
+        {
+            SetMode("on");
+            var entries = SetEntries(Entry("203.0.113.0/24"), Entry("198.51.100.1"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.EquivalentTo(new[] { entries[0].Id }));
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_TwoEntriesCoverClient_NeitherIsProtected()
+        {
+            SetMode("on");
+            SetEntries(Entry("203.0.113.0/24"), Entry("203.0.113.7"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.Empty);
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_ModeOff_NothingIsProtected()
+        {
+            SetMode("off");
+            SetEntries(Entry("203.0.113.7"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.Empty);
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_SiteEntry_UsesSiteMode()
+        {
+            SetMode("off", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["site1"] = "on" });
+            var entries = SetEntries(Entry("203.0.113.7", "site1"), Entry("203.0.113.7", "site2"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.EquivalentTo(new[] { entries[0].Id }));
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_GlobalEntryBackedUpBySiteEntry_ProtectedOnlyForGlobalContext()
+        {
+            // The site entry also covers the client on site1, but the global default still relies on the global entry.
+            SetMode("on");
+            var entries = SetEntries(Entry("203.0.113.7"), Entry("203.0.113.0/24", "site1"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.EquivalentTo(new[] { entries[0].Id }));
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_GlobalOffButSiteOn_GlobalEntryIsProtected()
+        {
+            SetMode("off", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["site1"] = "on" });
+            var entries = SetEntries(Entry("203.0.113.7"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.EquivalentTo(new[] { entries[0].Id }));
+        }
+
+        [Test]
+        public void GetProtectedEntryIds_GlobalOff_SiteEntryBacksUpGlobalEntryOnSite_NothingIsProtected()
+        {
+            SetMode("off", new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["site1"] = "on" });
+            SetEntries(Entry("203.0.113.7"), Entry("203.0.113.7", "site1"));
+
+            Assert.That(service.GetProtectedEntryIds(Client), Is.Empty);
+        }
+    
+        [Test]
+        public void IsCovered_ModeOff_StillReportsCoverage()
+        {
+            SetMode("off");
+            SetEntries(Entry("203.0.113.0/24"));
+
+            Assert.That(service.IsCovered("*", Client), Is.True);
+            Assert.That(service.IsCovered("site1", Client), Is.True);
+        }
+
+        [Test]
+        public void IsCovered_SiteEntry_OnlyCoversThatSite()
+        {
+            SetMode("on");
+            SetEntries(Entry("203.0.113.7", "site1"));
+
+            Assert.That(service.IsCovered("site1", Client), Is.True);
+            Assert.That(service.IsCovered("site2", Client), Is.False);
+            Assert.That(service.IsCovered("*", Client), Is.False);
+        }
+
+        [Test]
+        public void IsCovered_NoMatchingEntry_ReturnsFalse()
+        {
+            SetMode("on");
+            SetEntries(Entry("198.51.100.0/24"));
+
+            Assert.That(service.IsCovered("*", Client), Is.False);
+        }
     }
 }

@@ -80,6 +80,9 @@ public class Startup
 
             o.ExclusionPaths.Add("/Optimizely"); // if remove this get a serialization error when accessing the admin UI
             o.Reporting.RateLimiting.Enabled = false;
+            //o.IpRestrictionScope = Jhoose.Security.Configuration.IpRestrictionScope.Off;
+
+            
         });
     }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 
@@ -20,21 +21,59 @@ public class IpRestrictionService(
             return true;
         }
 
-        var normalizedSiteId = string.IsNullOrWhiteSpace(siteId) ? "*" : siteId.Trim();
+        return IsCovered(siteId, clientIp);
+    }
 
-        var entries = ipRestrictionRepository.Load() ?? [];
-        var effectiveEntries = entries.Where(e =>
-            e.Site.Equals("*", StringComparison.OrdinalIgnoreCase) ||
-            e.Site.Equals(normalizedSiteId, StringComparison.OrdinalIgnoreCase));
+    public bool IsCovered(string siteId, IPAddress clientIp)
+    {
+        var normalizedSiteId = NormalizeSite(siteId);
 
-        foreach (var entry in effectiveEntries)
+        return (ipRestrictionRepository.Load() ?? [])
+            .Where(entry => AppliesTo(entry, normalizedSiteId))
+            .Any(entry => IpNetworkParser.TryParse(entry.Value, out var network) && network.Contains(clientIp));
+    }
+
+    public IReadOnlyCollection<Guid> GetProtectedEntryIds(IPAddress clientIp)
+    {
+        var settings = settingsRepository.Load();
+        var entries = (ipRestrictionRepository.Load() ?? []).ToList();
+
+        var coveringEntries = entries
+            .Where(entry => IpNetworkParser.TryParse(entry.Value, out var network) && network.Contains(clientIp))
+            .ToList();
+
+        // Every context in which IP restriction can be enforced: the global default, plus each site that
+        // has its own mode or its own entries (sites with neither behave exactly like the global default).
+        var contexts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { GlobalSite };
+        contexts.UnionWith((settings.IpRestrictionModesBySite ?? []).Keys.Select(NormalizeSite));
+        contexts.UnionWith(entries.Select(entry => NormalizeSite(entry.Site)));
+
+        var protectedIds = new HashSet<Guid>();
+
+        foreach (var context in contexts.Where(settings.IsIpRestrictionEnabledForSite))
         {
-            if (IpNetworkParser.TryParse(entry.Value, out var network) && network.Contains(clientIp))
+            var coveringInContext = coveringEntries
+                .Where(entry => AppliesTo(entry, context))
+                .Take(2)
+                .ToList();
+
+            // Exactly one entry lets the client in here, so removing it would block them.
+            if (coveringInContext.Count == 1)
             {
-                return true;
+                protectedIds.Add(coveringInContext[0].Id);
             }
         }
 
-        return false;
+        return protectedIds;
+    }
+
+    private const string GlobalSite = "*";
+
+    private static string NormalizeSite(string? site) => string.IsNullOrWhiteSpace(site) ? GlobalSite : site.Trim();
+
+    private static bool AppliesTo(IpRestrictionEntry entry, string context)
+    {
+        var site = NormalizeSite(entry.Site);
+        return site == GlobalSite || site.Equals(context, StringComparison.OrdinalIgnoreCase);
     }
 }

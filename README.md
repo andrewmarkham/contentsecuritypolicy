@@ -418,6 +418,7 @@ X-API-Key: ...
  |3.3.2 | added support for `potential-permissions-policy-violation`, `intervention` reports, `crash` reports or any other report types are dropped. #227 </br>  Fixed #189, Issue with `Permissions-Policy-Report-Only` <br> Fixed #219 Issue parsing reports in some scenarios <br> #222 Updated migration documentation | 
  |3.3.3 | UI Bug fix: hostnames not saved when a space not entered after it's entered<br>Improved import statuses, was confusiong before |
  |3.3.4| Frontend build optimisations. |
+ |3.3.5| Fixed a bug with multiple applications in CMS13, improved UI for IP Restrictions|
   ---
  ## Contributors
 

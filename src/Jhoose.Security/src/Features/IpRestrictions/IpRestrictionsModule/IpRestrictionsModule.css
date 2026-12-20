@@ -5,3 +5,21 @@
 .ip-restrictions__alert {
     margin-bottom: 16px;
 }
+
+.ip-restrictions__client-ip {
+    display: block;
+    margin-bottom: 12px;
+}
+
+/* Keeps the address and its tag on one line; table cells are flex columns, which would stack and stretch them. */
+.ip-restrictions__value {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    align-self: flex-start;
+}
+
+.ip-restrictions__your-ip {
+    margin: 0;
+    padding: 0 8px;
+}
